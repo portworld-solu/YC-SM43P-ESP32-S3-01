@@ -11,8 +11,23 @@
 #include "hub_pages_common.h"
 #include "hub_climate_offset.h"
 #include "ui_bg_task.h"
+#include "wifi_management.h"
+#include "board_ethernet_ch390.h"
+#include "app_features.h"
+#include "app_system_profile.h"
+#include "app_ui_theme_select.h"
+#if APP_FEATURE_HA_MQTT
+#include "wifi_ha_mqtt_client.h"
+#endif
 
 #include "sdkconfig.h"
+
+#include "esp_app_desc.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_system.h"
 
 #ifndef CONFIG_HUB_UI_ENGINEER_EDIT
 #define CONFIG_HUB_UI_ENGINEER_EDIT 0
@@ -76,6 +91,21 @@ static void lang_cb(lv_event_t *e)
 {
     (void)e;
     hub_model_toggle_lang();
+    hub_ui_refresh();
+}
+
+static void settings_wifi_cb(lv_event_t *e)
+{
+    (void)e;
+    if (wifi_management_is_started()) {
+        wifi_management_stop_user();
+        hub_model_toast(hub_tr("Wi-Fi 已关闭", "Wi-Fi off"));
+    } else {
+        esp_err_t err = wifi_management_start();
+        hub_model_toast(err == ESP_OK ? hub_tr("Wi-Fi 已开启", "Wi-Fi on")
+                                      : hub_tr("Wi-Fi 启动失败", "Wi-Fi start failed"));
+    }
+    hub_wifi_sync_model();
     hub_ui_refresh();
 }
 
@@ -750,6 +780,7 @@ void hub_build_settings(lv_obj_t *parent)
     lv_obj_t *shell = hub_shell_create(parent, hub_tr("设置", "Settings"), true);
     lv_obj_t *body = hub_shell_body(shell);
 
+    /* —— Display (Hub shell style) —— */
     lbl(body, hub_tr("显示", "Display"), p->t3, hub_font());
     hub_build_brightness_block(body);
 
@@ -801,7 +832,8 @@ void hub_build_settings(lv_obj_t *parent)
         lv_obj_center(pl);
     }
 
-    lbl(body, hub_tr("系统", "System"), p->t3, hub_font());
+    /* —— Preferences —— */
+    lbl(body, hub_tr("偏好", "Preferences"), p->t3, hub_font());
 
     {
         lv_obj_t *row = mk_setting_row(body, HUB_ICO_LANG, hub_tr("界面语言", "Language"),
@@ -815,6 +847,14 @@ void hub_build_settings(lv_obj_t *parent)
     }
 
     {
+        lv_obj_t *row = mk_setting_row(body, HUB_ICO_POWER, hub_tr("触控音", "Click sound"),
+                                       m->settings.click_sound ? hub_tr("开启", "On")
+                                                               : hub_tr("静音", "Mute"));
+        mk_switch(row, m->settings.click_sound, sound_cb, NULL);
+        lv_obj_align(lv_obj_get_child(row, -1), LV_ALIGN_RIGHT_MID, -4, 0);
+    }
+
+    {
         const char *cal_sub = hub_climate_ui_available()
                                   ? hub_tr("温度 / 湿度补偿", "Temp / RH offset")
                                   : hub_tr("无模块 · 可查看说明", "No module · info");
@@ -822,12 +862,38 @@ void hub_build_settings(lv_obj_t *parent)
                    HUB_ROUTE_SENSOR_CAL);
     }
 
+    /* —— Services —— */
+    lbl(body, hub_tr("功能开关", "Services"), p->t3, hub_font());
     {
-        const char *net = m->protos[3].ok
-                              ? hub_tr("Wi-Fi 已连接", "Wi-Fi connected")
+        bool wifi_on = wifi_management_is_started();
+        const char *sub = wifi_on
+                              ? (m->protos[3].ok ? hub_tr("已开启 · 已连接", "On · connected")
+                                                 : hub_tr("已开启 · 未连接", "On · not linked"))
+                              : hub_tr("已关闭 · 射频停止", "Off · radio stopped");
+        lv_obj_t *row = mk_setting_row(body, HUB_ICO_WIFI, "Wi-Fi", sub);
+        mk_switch(row, wifi_on, settings_wifi_cb, NULL);
+        lv_obj_align(lv_obj_get_child(row, -1), LV_ALIGN_RIGHT_MID, -4, 0);
+    }
+
+    /* —— Connectivity —— */
+    lbl(body, hub_tr("连接", "Connectivity"), p->t3, hub_font());
+
+    {
+        const char *net = wifi_management_is_started()
+                              ? (m->protos[3].ok ? hub_tr("Wi-Fi 已连接", "Wi-Fi connected")
+                                                 : hub_tr("Wi-Fi 已开 · 去配网", "Wi-Fi on · join AP"))
                               : hub_tr("Wi-Fi 关闭", "Wi-Fi off");
         mk_nav_row(body, HUB_ICO_WIFI, hub_tr("网络与配网", "Network"), net, HUB_ROUTE_NETWORK);
     }
+
+    {
+        char sub[40];
+        snprintf(sub, sizeof(sub), zh ? "%d/%d 正常" : "%d/%d OK", hub_model_ok_count(), HUB_PROTO_COUNT);
+        mk_nav_row(body, HUB_ICO_BUS, hub_tr("总线与点表", "Bus & points"), sub, HUB_ROUTE_GATEWAY);
+    }
+
+    /* —— Home —— */
+    lbl(body, hub_tr("家居", "Home"), p->t3, hub_font());
 
     {
         char sub[40];
@@ -843,25 +909,263 @@ void hub_build_settings(lv_obj_t *parent)
                hub_tr("显隐 · 点表改代码", "Show/hide · map in code"), HUB_ROUTE_ROOM_EDIT);
 #endif
 
+    mk_nav_row(body, HUB_ICO_SHIELD, hub_tr("安防", "Security"),
+               m->armed ? hub_tr("已布防", "Armed") : hub_tr("已撤防", "Disarmed"),
+               HUB_ROUTE_SECURITY);
+
+    /* —— System (always last) —— */
+    lbl(body, hub_tr("系统", "System"), p->t3, hub_font());
     {
-        char sub[40];
-        snprintf(sub, sizeof(sub), zh ? "%d/%d 正常" : "%d/%d OK", hub_model_ok_count(), HUB_PROTO_COUNT);
-        mk_nav_row(body, HUB_ICO_BUS, hub_tr("总线与点表", "Bus & points"), sub, HUB_ROUTE_GATEWAY);
+        const esp_app_desc_t *ad = esp_app_get_description();
+        char sub[72];
+        if (ad && ad->version[0]) {
+            snprintf(sub, sizeof(sub), "%s · %s", ad->project_name[0] ? ad->project_name : "fw",
+                     ad->version);
+        } else {
+            snprintf(sub, sizeof(sub), "%s", hub_tr("设备与固件信息", "Device & firmware"));
+        }
+        mk_nav_row(body, HUB_ICO_INFO, hub_tr("系统信息", "System info"), sub, HUB_ROUTE_SYSTEM);
     }
 
     {
-        lv_obj_t *row = mk_setting_row(body, HUB_ICO_POWER, hub_tr("触控音", "Click sound"),
-                                       m->settings.click_sound ? hub_tr("开启", "On")
-                                                               : hub_tr("静音", "Mute"));
-        mk_switch(row, m->settings.click_sound, sound_cb, NULL);
-        lv_obj_align(lv_obj_get_child(row, -1), LV_ALIGN_RIGHT_MID, -4, 0);
-    }
-
-    {
-        char foot[48];
+        char foot[56];
         snprintf(foot, sizeof(foot), "Hub UI Kit · %s · V1.0", p->name ? p->name : "hub");
         lbl(body, foot, p->t4, hub_font());
     }
+}
+
+static void sys_kv_row(lv_obj_t *body, const char *key, const char *val)
+{
+    const hub_palette_t *p = hub_palette();
+    lv_obj_t *row = lv_obj_create(body);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_height(row, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(row, 32, 0);
+    lv_obj_set_style_pad_ver(row, 4, 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, p->line, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(row, 8, 0);
+
+    lv_obj_t *k = lv_label_create(row);
+    lv_label_set_text(k, key ? key : "");
+    hub_style_label(k, p->t3, hub_font());
+    lv_obj_set_width(k, 120);
+    lv_label_set_long_mode(k, LV_LABEL_LONG_CLIP);
+
+    lv_obj_t *v = lv_label_create(row);
+    lv_label_set_text(v, val ? val : "—");
+    hub_style_label(v, p->t1, hub_font());
+    lv_obj_set_flex_grow(v, 1);
+    lv_obj_set_width(v, LV_PCT(100));
+    lv_label_set_long_mode(v, LV_LABEL_LONG_WRAP);
+}
+
+static const char *sys_theme_name(void)
+{
+#if APP_UI_THEME_ID == APP_UI_THEME_SLATE
+    return "slate";
+#elif APP_UI_THEME_ID == APP_UI_THEME_SAND
+    return "sand";
+#elif APP_UI_THEME_ID == APP_UI_THEME_INK
+    return "ink";
+#elif APP_UI_THEME_ID == APP_UI_THEME_FOREST
+    return "forest";
+#elif APP_UI_THEME_ID == APP_UI_THEME_DUSK
+    return "dusk";
+#elif APP_UI_THEME_ID == APP_UI_THEME_OCEAN
+    return "ocean";
+#elif APP_UI_THEME_ID == APP_UI_THEME_ZEN
+    return "zen";
+#elif APP_UI_THEME_ID == APP_UI_THEME_PULSE
+    return "pulse";
+#elif APP_UI_THEME_ID == APP_UI_THEME_BLOOM
+    return "bloom";
+#elif APP_UI_THEME_ID == APP_UI_THEME_METRO
+    return "metro";
+#else
+    return "unknown";
+#endif
+}
+
+static int sys_feature_built_in(const char *id)
+{
+    if (!id) {
+        return 0;
+    }
+    if (strcmp(id, "HA MQTT") == 0) {
+        return APP_FEATURE_HA_MQTT;
+    }
+    if (strcmp(id, "Bemfa MQTT") == 0) {
+        return APP_FEATURE_MQTT;
+    }
+    if (strcmp(id, "BLE") == 0) {
+        return APP_FEATURE_BLE;
+    }
+    if (strcmp(id, "BLE Mesh") == 0) {
+        return APP_FEATURE_MESH;
+    }
+    if (strcmp(id, "Wi-Fi STA") == 0) {
+        return 1;
+    }
+    if (strcmp(id, "Ethernet CH390") == 0) {
+        return board_ethernet_ch390_is_ready() ? 1 : 0;
+    }
+    if (strcmp(id, "Climate AHT20") == 0) {
+        return hub_climate_ui_available() ? 1 : 0;
+    }
+    if (strcmp(id, "Engineer edit") == 0) {
+        return CONFIG_HUB_UI_ENGINEER_EDIT != 0;
+    }
+    if (strcmp(id, "RS485/Modbus") == 0) {
+        return 1;
+    }
+    return -1;
+}
+
+void hub_build_system(lv_obj_t *parent)
+{
+    const hub_palette_t *p = hub_palette();
+    hub_model_t *m = hub_model();
+    bool zh = m->settings.lang_zh;
+
+    lv_obj_t *shell = hub_shell_create(parent, hub_tr("系统信息", "System"), true);
+    lv_obj_t *body = hub_shell_body(shell);
+
+    lbl(body, hub_tr("产品", "Product"), p->t3, hub_font());
+    sys_kv_row(body, hub_tr("名称", "Name"), APP_SYS_PRODUCT_NAME);
+    sys_kv_row(body, "SKU", APP_SYS_PRODUCT_SKU);
+    sys_kv_row(body, hub_tr("板型", "Board"), APP_SYS_BOARD_NAME);
+    sys_kv_row(body, hub_tr("显示", "Display"), APP_SYS_DISPLAY);
+    sys_kv_row(body, hub_tr("备注", "Note"), zh ? APP_SYS_RELEASE_NOTE_ZH : APP_SYS_RELEASE_NOTE_EN);
+
+    lbl(body, hub_tr("设备 / 固件", "Device / FW"), p->t3, hub_font());
+    {
+        esp_chip_info_t chip;
+        esp_chip_info(&chip);
+        char line[96];
+        const char *model = "ESP32";
+#if CONFIG_IDF_TARGET_ESP32S3
+        model = "ESP32-S3";
+#elif CONFIG_IDF_TARGET_ESP32S2
+        model = "ESP32-S2";
+#elif CONFIG_IDF_TARGET_ESP32C3
+        model = "ESP32-C3";
+#elif CONFIG_IDF_TARGET_ESP32C6
+        model = "ESP32-C6";
+#elif CONFIG_IDF_TARGET_ESP32
+        model = "ESP32";
+#endif
+        uint32_t flash_mb = 0;
+        uint32_t flash_sz = 0;
+        if (esp_flash_get_size(NULL, &flash_sz) == ESP_OK && flash_sz > 0) {
+            flash_mb = flash_sz / (1024u * 1024u);
+        }
+        snprintf(line, sizeof(line), "%s · %dC · rev%d · %luMB", model, chip.cores, chip.revision,
+                 (unsigned long)flash_mb);
+        sys_kv_row(body, hub_tr("芯片", "Chip"), line);
+
+        uint8_t mac[6] = {0};
+        if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+            (void)esp_read_mac(mac, ESP_MAC_ETH);
+        }
+        snprintf(line, sizeof(line), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3],
+                 mac[4], mac[5]);
+        sys_kv_row(body, "MAC", line);
+
+        char wifi_ip[24] = {0};
+        char eth_ip[24] = {0};
+        bool wifi_ok = wifi_management_is_connected();
+        bool eth_ok = board_ethernet_ch390_get_ip(eth_ip, sizeof(eth_ip));
+        if (wifi_ok) {
+            esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+            if (netif) {
+                esp_netif_ip_info_t ip;
+                if (esp_netif_get_ip_info(netif, &ip) == ESP_OK) {
+                    snprintf(wifi_ip, sizeof(wifi_ip), IPSTR, IP2STR(&ip.ip));
+                }
+            }
+        }
+        if (wifi_ok && wifi_ip[0]) {
+            snprintf(line, sizeof(line), "%s", wifi_ip);
+        } else if (eth_ok && eth_ip[0]) {
+            snprintf(line, sizeof(line), "ETH %s", eth_ip);
+        } else {
+            snprintf(line, sizeof(line), "%s", hub_tr("未获取", "none"));
+        }
+        sys_kv_row(body, "IP", line);
+
+        const esp_app_desc_t *ad = esp_app_get_description();
+        if (ad && ad->version[0]) {
+            snprintf(line, sizeof(line), "%s · %s", ad->version, sys_theme_name());
+        } else {
+            snprintf(line, sizeof(line), "%s", sys_theme_name());
+        }
+        sys_kv_row(body, hub_tr("版本", "Version"), line);
+        if (ad) {
+            snprintf(line, sizeof(line), "%s %s", ad->date[0] ? ad->date : "?",
+                     ad->time[0] ? ad->time : "");
+            sys_kv_row(body, hub_tr("编译", "Built"), line);
+            if (ad->idf_ver[0]) {
+                sys_kv_row(body, "IDF", ad->idf_ver);
+            }
+        }
+    }
+
+    lbl(body, hub_tr("支持功能", "Features"), p->t3, hub_font());
+    {
+        static const app_sys_feature_row_t feats[] = { APP_SYS_FEATURE_TABLE };
+        for (size_t i = 0; i < sizeof(feats) / sizeof(feats[0]); i++) {
+            const app_sys_feature_row_t *f = &feats[i];
+            /* supported=0：仅文档备注，不占屏。 */
+            if (!f->supported) {
+                continue;
+            }
+            /*
+             * 云通道：无对应代码编入时整行隐藏（勿显示「不支持/未编入」干扰售后）。
+             * HA 实现在 wifi_ha_mqtt_client.c，由 CONFIG_APP_FEATURE_HA_MQTT 开关。
+             */
+            if (strcmp(f->id, "HA MQTT") == 0 && !APP_FEATURE_HA_MQTT) {
+                continue;
+            }
+            if (strcmp(f->id, "Bemfa MQTT") == 0 && !APP_FEATURE_MQTT) {
+                continue;
+            }
+            int built = sys_feature_built_in(f->id);
+            const char *state = (built == 0) ? hub_tr("未编入", "Not built")
+                                             : hub_tr("支持", "On");
+            sys_kv_row(body, f->id, state);
+        }
+    }
+
+#if APP_FEATURE_HA_MQTT
+    lbl(body, hub_tr("HA 连接", "HA link"), p->t3, hub_font());
+    {
+        char uri[160] = {0};
+        char user[64] = {0};
+        char pass[64] = {0};
+        (void)wifi_ha_mqtt_config_get_uri(uri, sizeof(uri));
+        (void)wifi_ha_mqtt_config_get_auth(user, sizeof(user), pass, sizeof(pass));
+        wifi_ha_mqtt_status_t st;
+        memset(&st, 0, sizeof(st));
+        (void)wifi_ha_mqtt_client_get_status(&st);
+
+        sys_kv_row(body, hub_tr("状态", "State"),
+                   st.online ? hub_tr("在线", "online")
+                             : (st.started ? hub_tr("连接中", "connecting")
+                                           : hub_tr("离线", "offline")));
+        sys_kv_row(body, "URI", uri[0] ? uri : "mqtt://homeassistant.local:1883");
+        if (st.uri_eff[0] && (!uri[0] || strcmp(st.uri_eff, uri) != 0)) {
+            sys_kv_row(body, hub_tr("解析", "Resolved"), st.uri_eff);
+        }
+        sys_kv_row(body, hub_tr("用户", "User"), user[0] ? user : hub_tr("(空)", "(empty)"));
+        sys_kv_row(body, "device_id", st.device_id[0] ? st.device_id : "—");
+        (void)pass;
+    }
+#endif
 }
 
 void hub_build_sensor_cal(lv_obj_t *parent)
@@ -1051,17 +1355,7 @@ void hub_build_hvac(lv_obj_t *parent)
     lv_obj_align(sv, LV_ALIGN_LEFT_MID, 12, 10);
 
     {
-        char amb[48];
-        if (hub_climate_ui_available()) {
-            snprintf(amb, sizeof(amb),
-                     hub_tr("室内 %.1f%s / %d%s", "Indoor %.1f%s / %d%s"),
-                     (double)hub_climate_display_temp_c(), HUB_UNIT_C,
-                     hub_climate_display_rh(), HUB_UNIT_RH_FULL);
-        } else {
-            snprintf(amb, sizeof(amb), hub_tr("室内 --%s / --%s", "Indoor --%s / --%s"),
-                     HUB_UNIT_C, HUB_UNIT_RH_FULL);
-        }
-        lv_obj_t *al = lbl(ac, amb, hub_climate_ui_available() ? p->t3 : p->t4, hub_font());
+        lv_obj_t *al = lbl(ac, hub_tr("设定温度", "Setpoint"), p->t3, hub_font());
         lv_obj_align(al, LV_ALIGN_BOTTOM_LEFT, 12, -14);
     }
 

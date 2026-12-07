@@ -1,7 +1,8 @@
 # YC-SM43P ESP32-S3 Hub UI SDK
 
 **Organization:** [portworld-solu](https://github.com/portworld-solu)  
-**Product:** YC-SM43P · ESP32-S3 · 480×480 RGB Hub panel · LVGL 8 · ESP-IDF 5.5.x  
+**Public repo:** https://github.com/portworld-solu/YC-SM43P-ESP32-S3-01  
+**Product:** YC-SM43P（第一代）· ESP32-S3 · 480×480 RGB Hub panel · LVGL 8 · ESP-IDF 5.5.x  
 
 Open-source customer firmware for a smart Hub HMI: display/touch bring-up, Wi‑Fi + Bemfa MQTT, BLE/Mesh, RS485/Modbus helpers, and ten Hub UI themes — all as **editable C sources** (no sealed `.a`).
 
@@ -18,6 +19,7 @@ Open-source customer firmware for a smart Hub HMI: display/touch bring-up, Wi‑
 | UI | Ten Hub themes (`slate` default) + SPIFFS icons |
 | Connectivity | Wi‑Fi STA, Bemfa MQTT, BLE / Mesh |
 | Field bus | RS485 / Modbus APIs (`main/app`) |
+| System page | Settings → 系统信息（`app_system_profile.h`） |
 
 ---
 
@@ -92,7 +94,7 @@ YC-SM43P-ESP32-S3/
 **Requirements:** [ESP-IDF 5.5.x](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32s3/), target **esp32s3**.
 
 ```powershell
-git clone https://github.com/portworld-solu/YC-SM43P-ESP32-S3.git
+git clone https://github.com/portworld-solu/YC-SM43P-ESP32-S3-01.git
 cd YC-SM43P-ESP32-S3
 
 # optional: pick theme in main/app_ui_theme_select.h  (APP_UI_THEME_SLATE, …)
@@ -120,6 +122,7 @@ npx serve .
 | [docs/BOARD_PINOUT.md](docs/BOARD_PINOUT.md) | Software pin table + schematics |
 | [docs/ARCHITECTURE_EN.md](docs/ARCHITECTURE_EN.md) | Layered architecture |
 | [docs/LAYERED_SDK.md](docs/LAYERED_SDK.md) | Component ownership |
+| [docs/HOWTO_ADD_SETTINGS_SYSTEM_PAGE.md](docs/HOWTO_ADD_SETTINGS_SYSTEM_PAGE.md) | Settings → 系统信息 |
 | [main/STRUCTURE.md](main/STRUCTURE.md) | `main/` layout |
 
 ---
@@ -135,4 +138,5 @@ npx serve .
 ## Links
 
 - GitHub org: https://github.com/portworld-solu  
-- This repo: https://github.com/portworld-solu/YC-SM43P-ESP32-S3  
+- This repo: https://github.com/portworld-solu/YC-SM43P-ESP32-S3-01  
+- 第二代板 SDK: https://github.com/portworld-solu/YC-SM43P-ESP32-02  
